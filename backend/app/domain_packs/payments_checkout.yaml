@@ -1,0 +1,117 @@
+pod: payments_checkout
+display_name: Payments Checkout
+description: Payments and checkout analytics for success rates, refunds, payment methods, merchant segments, and regional performance.
+default_time_zone: Asia/Kolkata
+
+tables:
+  - name: fact_payments
+    description: Payment transaction fact table at payment attempt grain.
+    required_filters:
+      - payment_date
+    columns:
+      - name: payment_id
+        business_label: Payment ID
+        sensitivity: internal
+      - name: merchant_id
+        business_label: Merchant ID
+        sensitivity: internal
+      - name: payment_method
+        business_label: Payment Method
+        sensitivity: public
+      - name: status
+        business_label: Payment Status
+        sensitivity: public
+      - name: amount
+        business_label: Payment Amount
+        sensitivity: confidential
+      - name: payment_date
+        business_label: Payment Date
+        sensitivity: public
+      - name: region
+        business_label: Region
+        sensitivity: public
+      - name: merchant_segment
+        business_label: Merchant Segment
+        sensitivity: public
+      - name: customer_email
+        business_label: Customer Email
+        sensitivity: pii
+  - name: fact_refunds
+    description: Refund events linked to payment attempts.
+    required_filters:
+      - refund_date
+  - name: fact_chargebacks
+    description: Chargeback events linked to payment attempts.
+    required_filters:
+      - chargeback_date
+  - name: dim_merchants
+    description: Merchant dimension with segment, region, and test merchant flags.
+
+metrics:
+  - name: payment_success_rate
+    business_label: Payment Success Rate
+    description: Successful payments divided by total attempted payments.
+    formula_sql: "SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) / NULLIF(COUNT(*), 0)"
+    default_grain: day
+    allowed_dimensions:
+      - payment_method
+      - region
+      - merchant_segment
+  - name: average_order_value
+    business_label: Average Order Value
+    description: Average successful payment amount.
+    formula_sql: "AVG(CASE WHEN status = 'success' THEN amount END)"
+    default_grain: day
+    allowed_dimensions:
+      - payment_method
+      - region
+      - merchant_segment
+  - name: refund_rate
+    business_label: Refund Rate
+    description: Refunded payments divided by successful payments.
+    formula_sql: "COUNT(DISTINCT r.refund_id) / NULLIF(COUNT(DISTINCT p.payment_id), 0)"
+    default_grain: day
+    allowed_dimensions:
+      - merchant_segment
+      - region
+      - payment_method
+
+guardrails:
+  - Never expose customer email, phone number, card number, raw user identifiers, or payment instrument tokens.
+  - Require date filters on fact tables.
+  - Exclude test merchants from production metric calculations.
+  - Do not use SELECT *.
+  - Prefer aggregated metric queries over raw transaction listings.
+  - Limit preview rows for new or raw-detail queries.
+
+golden_queries:
+  - question: Show payment success rate by payment method for the last 7 days.
+    metric_used: payment_success_rate
+    tables_used:
+      - fact_payments
+      - dim_merchants
+    sql: |
+      SELECT
+        p.payment_method,
+        SUM(CASE WHEN p.status = 'success' THEN 1 ELSE 0 END) / NULLIF(COUNT(*), 0) AS payment_success_rate
+      FROM fact_payments p
+      JOIN dim_merchants m ON p.merchant_id = m.merchant_id
+      WHERE p.payment_date >= TRUNC(SYSDATE) - 7
+        AND m.is_test_merchant = 0
+      GROUP BY p.payment_method
+      ORDER BY payment_success_rate DESC
+      FETCH FIRST 100 ROWS ONLY
+  - question: Show average order value yesterday.
+    metric_used: average_order_value
+    tables_used:
+      - fact_payments
+      - dim_merchants
+    sql: |
+      SELECT
+        AVG(CASE WHEN p.status = 'success' THEN p.amount END) AS average_order_value
+      FROM fact_payments p
+      JOIN dim_merchants m ON p.merchant_id = m.merchant_id
+      WHERE p.payment_date >= TRUNC(SYSDATE) - 1
+        AND p.payment_date < TRUNC(SYSDATE)
+        AND m.is_test_merchant = 0
+
